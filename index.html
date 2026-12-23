@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quotation Maker</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' fill='%230b0b0b'/%3E%3Ctext x='32' y='45' font-family='Arial' font-size='38' font-weight='700' fill='%23fff' text-anchor='middle'%3EQ%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="styles.css">
+<script src="config.js"></script>
+</head>
+<body>
+
+<div id="admin" hidden>
+  <header class="topbar">
+    <div class="brand">Quotation Maker</div>
+    <nav class="tabs" aria-label="Sections">
+      <button type="button" data-act="tab" data-tab="new" class="tab-btn is-active">New quotation</button>
+      <button type="button" data-act="tab" data-tab="quotes" class="tab-btn">Quotations</button>
+      <button type="button" data-act="tab" data-tab="company" class="tab-btn">Company</button>
+    </nav>
+    <button type="button" class="conn" id="connBtn" data-act="tab" data-tab="company"></button>
+  </header>
+
+  <main>
+    <div id="adminNotice" class="notice" hidden></div>
+
+    <!-- NEW QUOTATION -->
+    <section id="tab-new" class="tab-pane">
+      <div class="new-grid">
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <div class="eyebrow">New quotation</div>
+              <h1 class="panel-title">Build a quotation</h1>
+            </div>
+          </div>
+          <div class="panel-body">
+            <div id="linkBox"></div>
+
+            <div class="form-grid">
+              <div class="field">
+                <label for="clientInput">Prepared for (client)</label>
+                <input id="clientInput" type="text" placeholder="Client or company name" autocomplete="off" maxlength="200">
+              </div>
+              <div class="field">
+                <label for="quoteNoInput">Quotation no.</label>
+                <input id="quoteNoInput" type="text" autocomplete="off" maxlength="40" readonly aria-readonly="true">
+              </div>
+              <div class="field">
+                <label for="dateInput">Date</label>
+                <input id="dateInput" type="date">
+              </div>
+            </div>
+
+            <div class="section-label-row"><span class="eyebrow">Items &amp; services</span></div>
+            <div id="cats"></div>
+            <button type="button" class="btn ghost small add-cat" data-act="add-cat">+ Add category</button>
+
+            <div class="builder-total"><span>Total</span><span id="builderTotal">₱0.00</span></div>
+            <div id="builderError" class="form-error" hidden></div>
+
+            <div class="builder-actions">
+              <button type="button" class="btn" id="generateBtn" data-act="generate">Generate client link</button>
+              <button type="button" class="btn ghost" data-act="clear">Start new</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="preview-wrap">
+          <div class="preview-label-row">
+            <span class="eyebrow">Live preview</span>
+            <span class="preview-note">This is what the client sees</span>
+          </div>
+          <div id="preview"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- QUOTATIONS -->
+    <section id="tab-quotes" class="tab-pane" hidden>
+      <div class="dash-head">
+        <div>
+          <div class="eyebrow">Quotations</div>
+          <h1 class="panel-title">Dashboard</h1>
+        </div>
+        <button type="button" class="btn ghost small" data-act="refresh">Refresh</button>
+      </div>
+      <div id="dashStats" class="stats"></div>
+      <div id="dashMonthly" class="panel dash-panel"></div>
+      <div id="dashList" class="panel dash-panel"></div>
+    </section>
+
+    <!-- COMPANY -->
+    <section id="tab-company" class="tab-pane" hidden>
+      <div class="company-grid">
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <div class="eyebrow">Company</div>
+              <h1 class="panel-title">Quotation profile</h1>
+            </div>
+          </div>
+          <div class="panel-body">
+            <div class="field">
+              <label for="coName">Company name</label>
+              <input id="coName" type="text" placeholder="Your company or your name" maxlength="120">
+            </div>
+
+            <div class="field">
+              <span class="label">Logo</span>
+              <div class="upload-row">
+                <div class="thumb" id="logoThumb"></div>
+                <div class="upload-actions">
+                  <label class="btn ghost small file-btn">Upload logo<input type="file" id="logoFile" accept="image/*" hidden></label>
+                  <button type="button" class="link-btn" data-act="remove-logo">Remove</button>
+                </div>
+              </div>
+              <p class="hint">Shown at the top of every quotation. JPG or PNG.</p>
+            </div>
+
+            <div class="field">
+              <span class="label">QR code</span>
+              <div class="upload-row">
+                <div class="thumb" id="qrThumb"></div>
+                <div class="upload-actions">
+                  <label class="btn ghost small file-btn">Upload QR code<input type="file" id="qrFile" accept="image/*" hidden></label>
+                  <button type="button" class="link-btn" id="qrRemove" data-act="remove-qr">Remove</button>
+                </div>
+              </div>
+              <p class="hint" id="qrDefaultNote" hidden></p>
+              <p class="hint">Shown on every quotation and in the client payment step.</p>
+            </div>
+
+            <div class="form-grid two">
+              <div class="field">
+                <label for="qrLabel">QR caption</label>
+                <input id="qrLabel" type="text" placeholder="Scan to pay" maxlength="40">
+              </div>
+              <div class="field">
+                <label for="currency">Currency symbol</label>
+                <input id="currency" type="text" placeholder="₱" maxlength="3">
+              </div>
+            </div>
+
+            <div class="panel-actions">
+              <button type="button" class="btn" data-act="save-profile">Save profile</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <div>
+              <div class="eyebrow">Connection</div>
+              <h1 class="panel-title">Google Sheet</h1>
+            </div>
+            <span id="connBadge" class="conn-badge"></span>
+          </div>
+          <div class="panel-body">
+            <div id="connStatus" class="conn-status"></div>
+
+            <div class="field">
+              <label for="adminKey">Admin key</label>
+              <input id="adminKey" type="password" placeholder="Same as ADMIN_KEY in Apps Script" autocomplete="off">
+            </div>
+            <div class="panel-actions">
+              <button type="button" class="btn" data-act="save-key">Save key</button>
+            </div>
+
+            <hr class="rule">
+
+            <div class="eyebrow">Setup steps</div>
+            <ol class="steps">
+              <li>Open your Google Sheet, then <b>Extensions → Apps Script</b>.</li>
+              <li>Paste the script below and set <code>ADMIN_KEY</code> to a private password.</li>
+              <li><b>Deploy → New deployment → Web app</b>. Execute as <b>Me</b>, access <b>Anyone</b>. Copy the <code>/exec</code> URL.</li>
+              <li>Paste the URL into <code>config.js</code> as <code>endpoint</code>.</li>
+              <li>Enter the same admin key above and save.</li>
+              <li>Approve the Gmail permission on first deploy. The script emails you when a client submits a payment receipt.</li>
+            </ol>
+            <div class="panel-actions">
+              <button type="button" class="btn ghost small" data-act="copy-script">Copy Apps Script code</button>
+            </div>
+            <p class="hint">The script creates the <b>Quotations</b> and <b>Settings</b> sheets automatically on first use.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div id="client" hidden></div>
+<div id="toast" class="toast" hidden></div>
+
+<script src="store.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
