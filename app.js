@@ -6,7 +6,7 @@
   const $$ = (sel, root) => Array.prototype.slice.call((root || document).querySelectorAll(sel));
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-  const DEFAULT_SETTINGS = { companyName: '', logo: '', qrImage: '', qrLabel: 'Scan to pay', currency: '₱' };
+  const DEFAULT_SETTINGS = { companyName: '', mailSender: '', logo: '', qrImage: '', qrLabel: 'Scan to pay', currency: '₱' };
 
   const state = {
     tab: 'new',
@@ -96,6 +96,7 @@
       case 'invalid_ref': return 'Enter the payment reference number from your receipt.';
       case 'invalid_image': return 'The image is too large. Use a smaller screenshot.';
       case 'not_confirmed': return 'Confirm the quotation first.';
+      case 'not_paid': return 'Mark the payment as paid first.';
       default: return 'Something went wrong. Please try again.';
     }
   }
@@ -352,6 +353,7 @@
   function renderCompanyForm() {
     const s = state.settings;
     $('#coName').value = s.companyName || '';
+    $('#mailSender').value = s.mailSender || '';
     $('#qrLabel').value = s.qrLabel || '';
     $('#currency').value = s.currency || '₱';
     $('#adminKey').value = QM.adminKey();
@@ -377,6 +379,7 @@
   async function handleSaveProfile() {
     const payload = {
       companyName: $('#coName').value.trim(),
+      mailSender: $('#mailSender').value.trim(),
       qrLabel: $('#qrLabel').value.trim() || 'Scan to pay',
       currency: ($('#currency').value.trim() || '₱').slice(0, 3),
       logo: state.settings.logo || '',
@@ -480,6 +483,7 @@
   }
 
   function quoteStatus(q) {
+    if (q.completedAt) return 'Completed';
     if (q.paidAt) return 'Paid';
     if (q.confirmedAt) return 'Awaiting check';
     if (!q.openedAt) return 'Not opened';
@@ -502,7 +506,8 @@
       <div class="d-line"><span>Link first opened</span><b>${esc(q.openedAt ? fmtDateTime(q.openedAt) : 'Not yet')}</b></div>
       <div class="d-line"><span>Link expires</span><b>${esc(q.expiresAt ? fmtDateTime(q.expiresAt) : 'Starts on first open')}</b></div>
       <div class="d-line"><span>Confirmed</span><b>${esc(q.confirmedAt ? fmtDateTime(q.confirmedAt) : 'Not yet')}</b></div>
-      <div class="d-line"><span>Payment checked</span><b>${esc(q.paidAt ? fmtDateTime(q.paidAt) : 'Not yet')}</b></div>`;
+      <div class="d-line"><span>Payment checked</span><b>${esc(q.paidAt ? fmtDateTime(q.paidAt) : 'Not yet')}</b></div>
+      <div class="d-line"><span>Order completed</span><b>${esc(q.completedAt ? fmtDateTime(q.completedAt) : 'Not yet')}</b></div>`;
     const person = q.confirmedAt ? `
       <div class="d-line"><span>Name</span><b>${esc(q.confirmName || '—')}</b></div>
       <div class="d-line"><span>Email</span><b>${esc(q.confirmEmail || '—')}</b></div>
@@ -522,10 +527,14 @@
       </div>` : '';
     let renew = '';
     if (q.confirmedAt) {
-      const paid = st === 'Paid';
+      const paid = !!q.paidAt;
+      const done = !!q.completedAt;
+      const paidBtn = `<button type="button" class="btn${paid ? ' ghost' : ''} small" data-act="toggle-paid" data-id="${esc(q.id)}" data-paid="${paid ? '0' : '1'}">${paid ? 'Mark as unpaid' : 'Mark as paid'}</button>`;
+      const doneBtn = paid ? `<button type="button" class="btn${done ? ' ghost' : ''} small" data-act="toggle-complete" data-id="${esc(q.id)}" data-complete="${done ? '0' : '1'}">${done ? 'Mark as not complete' : 'Mark as complete'}</button>` : '';
+      const hint = done ? 'Order completed.' : paid ? 'Payment checked. Mark it complete when the work is done.' : 'Check the reference number and receipt in your banking app, then mark it paid.';
       renew = `<div class="d-actions">
-        <button type="button" class="btn${paid ? ' ghost' : ''} small" data-act="toggle-paid" data-id="${esc(q.id)}" data-paid="${paid ? '0' : '1'}">${paid ? 'Mark as unpaid' : 'Mark as paid'}</button>
-        <span class="hint">${paid ? 'Payment received and checked.' : 'Check the reference number and receipt in your banking app, then mark it paid.'}</span>
+        <div class="d-btn-row">${paidBtn}${doneBtn}</div>
+        <span class="hint">${hint}</span>
       </div>`;
     } else {
       renew = `<div class="d-actions">
@@ -598,7 +607,7 @@
           <td>${esc(fmtDate(q.date))}</td>
           <td class="num">${count}</td>
           <td class="num">${esc(money(q.total, q.currency || cur))}</td>
-          <td class="st${(st === 'Paid' || st === 'Awaiting check') ? ' st-confirmed' : ''}">${st}</td>
+          <td class="st${(st === 'Paid' || st === 'Completed' || st === 'Awaiting check') ? ' st-confirmed' : ''}">${st}</td>
         </tr>` + (open ? `<tr class="detail-row"><td colspan="6">${quoteDetailsHTML(q)}</td></tr>` : '');
     }).join('');
 
@@ -632,6 +641,19 @@
     try { res = await QM.markPaid(id, paid); } catch (e) { res = { ok: false, error: 'network' }; }
     if (res && res.ok) {
       toast(paid ? 'Marked as paid' : 'Marked as awaiting check');
+      await loadQuotes(true);
+      if (state.tab === 'quotes') renderDashboard();
+    } else {
+      if (res && res.error === 'unauthorized') { state.connected = false; state.connError = 'unauthorized'; updateConnUI(); }
+      toast(errorText(res && res.error));
+    }
+  }
+
+  async function handleToggleComplete(id, complete) {
+    let res;
+    try { res = await QM.markComplete(id, complete); } catch (e) { res = { ok: false, error: 'network' }; }
+    if (res && res.ok) {
+      toast(complete ? 'Marked as complete' : 'Marked as not complete');
       await loadQuotes(true);
       if (state.tab === 'quotes') renderDashboard();
     } else {
@@ -686,6 +708,7 @@
         break;
       case 'renew-quote': await handleRenew(el.dataset.id); break;
       case 'toggle-paid': await handleTogglePaid(el.dataset.id, el.dataset.paid === '1'); break;
+      case 'toggle-complete': await handleToggleComplete(el.dataset.id, el.dataset.complete === '1'); break;
       case 'remove-logo': state.settings.logo = ''; renderCompanyForm(); break;
       case 'remove-qr': state.settings.qrImage = ''; renderCompanyForm(); break;
       case 'save-profile': await handleSaveProfile(); break;
@@ -721,6 +744,7 @@
     $('#clientInput').addEventListener('input', (ev) => { state.client = ev.target.value; updatePreview(); });
     $('#dateInput').addEventListener('input', (ev) => { state.date = ev.target.value; updatePreview(); });
     $('#coName').addEventListener('input', (ev) => { state.settings.companyName = ev.target.value; });
+    $('#mailSender').addEventListener('input', (ev) => { state.settings.mailSender = ev.target.value; });
     $('#qrLabel').addEventListener('input', (ev) => { state.settings.qrLabel = ev.target.value; });
     $('#currency').addEventListener('input', (ev) => { state.settings.currency = ev.target.value; });
     $('#logoFile').addEventListener('change', onLogoFile);
@@ -802,14 +826,16 @@
 
   function renderClientConfirmed(q, label) {
     let line;
-    if (q.paid) {
+    if (q.completed) {
+      line = `Order complete. Thank you${q.confirmName ? ', ' + esc(q.confirmName) : ''}. Your order is done.`;
+    } else if (q.paid) {
       line = `Payment received. Thank you${q.confirmName ? ', ' + esc(q.confirmName) : ''}. Your quotation is paid.`;
     } else {
       const who = q.confirmName ? `Confirmed by <b>${esc(q.confirmName)}</b> on ${esc(fmtDateTime(q.confirmedAt))}.` : `This quotation was confirmed on ${esc(fmtDateTime(q.confirmedAt))}.`;
       line = who + ' Your payment is now waiting for verification.';
     }
     $('#confirmSlot').innerHTML = `<section class="confirm-card">
-      <div class="eyebrow">${esc(label || (q.paid ? 'Payment received' : 'Quotation confirmed'))}</div>
+      <div class="eyebrow">${esc(label || (q.completed ? 'Order complete' : q.paid ? 'Payment received' : 'Quotation confirmed'))}</div>
       <p class="confirm-lead">${line}</p>
       ${q.paymentRef ? `<p class="confirm-sub">Payment reference: ${esc(q.paymentRef)}</p>` : ''}
       <p class="confirm-sub">Quotation reference: ${esc(q.quoteNo)}</p>

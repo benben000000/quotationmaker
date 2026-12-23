@@ -10,7 +10,7 @@ window.QM = (function () {
   const LS_SETTINGS = 'qm_settings_v1';
   const LS_KEY = 'qm_admin_key';
   const TTL_MS = 30 * 60 * 1000;
-  const DEFAULT_SETTINGS = { companyName: '', logo: '', qrImage: '', qrLabel: 'Scan to pay', currency: '₱' };
+  const DEFAULT_SETTINGS = { companyName: '', mailSender: '', logo: '', qrImage: '', qrLabel: 'Scan to pay', currency: '₱' };
 
   function endpoint() {
     return ((window.QM_CONFIG && window.QM_CONFIG.endpoint) || '').trim();
@@ -41,7 +41,7 @@ window.QM = (function () {
     return {
       id: q.id, quoteNo: q.quoteNo, date: q.date, createdAt: q.createdAt, client: q.client,
       currency: q.currency, items: q.items, total: q.total, expiresAt: q.expiresAt,
-      confirmed: !!q.confirmedAt, confirmedAt: q.confirmedAt || '', paid: !!q.paidAt,
+      confirmed: !!q.confirmedAt, confirmedAt: q.confirmedAt || '', paid: !!q.paidAt, completed: !!q.completedAt,
       confirmName: q.confirmedAt ? q.confirmName : '', paymentRef: q.confirmedAt ? q.paymentRef : ''
     };
   }
@@ -96,7 +96,7 @@ window.QM = (function () {
     const total = (quote.items || []).reduce((s, c) => s + (c.items || []).reduce((a, it) => a + (Number(it.price) || 0), 0), 0);
     list.push(Object.assign({
       id, createdAt: new Date().toISOString(), total: Math.round(total * 100) / 100, openedAt: '', expiresAt: '', status: 'Not opened',
-      confirmName: '', confirmEmail: '', confirmedAt: '', paymentRef: '', receiptImage: '', paidAt: ''
+      confirmName: '', confirmEmail: '', confirmedAt: '', paymentRef: '', receiptImage: '', paidAt: '', completedAt: ''
     }, quote));
     saveLocalQuotes(list);
     return { ok: true, id };
@@ -118,6 +118,7 @@ window.QM = (function () {
     q.paymentRef = ref;
     q.receiptImage = String(info.receipt || '').slice(0, 49000);
     q.paidAt = '';
+    q.completedAt = '';
     q.status = 'Awaiting check';
     saveLocalQuotes(list);
     return { ok: true, confirmedAt: q.confirmedAt, paid: false };
@@ -131,13 +132,31 @@ window.QM = (function () {
     if (!q.confirmedAt) return { ok: false, error: 'not_confirmed' };
     if (paid) {
       q.paidAt = new Date().toISOString();
-      q.status = 'Paid';
+      if (!q.completedAt) q.status = 'Paid';
     } else {
       q.paidAt = '';
+      q.completedAt = '';
       q.status = 'Awaiting check';
     }
     saveLocalQuotes(list);
     return { ok: true, paid: !!paid, paidAt: q.paidAt };
+  }
+
+  async function markComplete(id, complete) {
+    if (isRemote()) return remote({ action: 'markComplete', key: adminKey(), id, complete: !!complete });
+    const list = localQuotes();
+    const q = list.find((x) => x.id === id);
+    if (!q) return { ok: false, error: 'not_found' };
+    if (complete && !q.paidAt) return { ok: false, error: 'not_paid' };
+    if (complete) {
+      q.completedAt = new Date().toISOString();
+      q.status = 'Completed';
+    } else {
+      q.completedAt = '';
+      q.status = q.paidAt ? 'Paid' : 'Awaiting check';
+    }
+    saveLocalQuotes(list);
+    return { ok: true, completed: !!complete, completedAt: q.completedAt };
   }
 
   async function listQuotes() {
@@ -225,7 +244,7 @@ window.QM = (function () {
 
   return {
     isRemote, defaultQr, setAdminKey, adminKey,
-    getPublic, createQuote, confirm, markPaid, listQuotes, saveSettings, getSettings, renewLink,
+    getPublic, createQuote, confirm, markPaid, markComplete, listQuotes, saveSettings, getSettings, renewLink,
     compressFile, shrinkDataUrl
   };
 })();

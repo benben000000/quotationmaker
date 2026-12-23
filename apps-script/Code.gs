@@ -18,8 +18,11 @@
  *  - Client confirms with name, email, payment reference number and receipt image.
  *  - Row status becomes "Awaiting check".
  *  - The script emails the admin (Gmail) with the details and the receipt image.
+ *  - The script also emails the client to confirm that the receipt was received.
  *  - Admin checks the reference in the banking app, then marks the row "Paid"
- *    from the dashboard. paidAt and status "Paid" are written to the sheet.
+ *    from the dashboard. The client gets a follow-up email.
+ *  - Admin clicks "Mark as complete" when the order is done. The client gets
+ *    one more email. paidAt, completedAt and status are written to the sheet.
  */
 
 var CONFIG = {
@@ -34,10 +37,10 @@ var CONFIG = {
 var QUOTE_HEADERS = [
   'id', 'quoteNo', 'date', 'createdAt', 'client', 'currency', 'total', 'items',
   'openedAt', 'expiresAt', 'status', 'confirmName', 'confirmEmail', 'confirmedAt',
-  'paymentRef', 'receiptImage', 'paidAt'
+  'paymentRef', 'receiptImage', 'paidAt', 'completedAt'
 ];
 
-var SETTING_DEFAULTS = { companyName: '', logo: '', qrImage: '', qrLabel: 'Scan to pay', currency: '₱' };
+var SETTING_DEFAULTS = { companyName: '', mailSender: '', logo: '', qrImage: '', qrLabel: 'Scan to pay', currency: '₱' };
 var IMAGE_RE = /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/;
 
 /* ---------- Entry points ---------- */
@@ -64,18 +67,23 @@ function doPost(e) {
     return out_({ ok: false, error: 'bad_request' });
   }
   var lock = LockService.getScriptLock();
+  var res;
+  lastMailError_ = '';
   try {
     lock.waitLock(10000);
     switch (body.action) {
-      case 'create': return out_(createQuote_(body));
-      case 'confirm': return out_(confirmQuote_(body));
-      case 'list': return out_(listQuotes_(body));
-      case 'getSettings': return out_(getSettings_(body));
-      case 'saveSettings': return out_(saveSettings_(body));
-      case 'renew': return out_(renewLink_(body));
-      case 'markPaid': return out_(markPaid_(body));
-      default: return out_({ ok: false, error: 'unknown_action' });
+      case 'create': res = createQuote_(body); break;
+      case 'confirm': res = confirmQuote_(body); break;
+      case 'list': res = listQuotes_(body); break;
+      case 'getSettings': res = getSettings_(body); break;
+      case 'saveSettings': res = saveSettings_(body); break;
+      case 'renew': res = renewLink_(body); break;
+      case 'markPaid': res = markPaid_(body); break;
+      case 'markComplete': res = markComplete_(body); break;
+      default: res = { ok: false, error: 'unknown_action' };
     }
+    if (lastMailError_ && res && res.ok) res.mailError = lastMailError_;
+    return out_(res);
   } catch (err) {
     return out_({ ok: false, error: 'server_error', message: String((err && err.message) || err) });
   } finally {
@@ -86,6 +94,18 @@ function doPost(e) {
 /* ---------- Output + sheet helpers ---------- */
 function out_(obj) {
   return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
+
+// Sends an email and keeps the error text so the response can report it.
+var lastMailError_ = '';
+function sendMail_(opts) {
+  try {
+    MailApp.sendEmail(opts);
+    return '';
+  } catch (err) {
+    lastMailError_ = String((err && err.message) || err);
+    return lastMailError_;
+  }
 }
 
 function ss_() {
@@ -178,7 +198,8 @@ function rowToQuote_(r) {
     confirmedAt: toIso_(r[13]),
     paymentRef: String(r[14] || ''),
     receiptImage: String(r[15] || ''),
-    paidAt: toIso_(r[16])
+    paidAt: toIso_(r[16]),
+    completedAt: toIso_(r[17])
   };
 }
 
@@ -215,7 +236,8 @@ function clientQuote_(q) {
   var out = {
     id: q.id, quoteNo: q.quoteNo, date: q.date, createdAt: q.createdAt, client: q.client,
     currency: q.currency, items: q.items, total: q.total, expiresAt: q.expiresAt,
-    confirmed: !!q.confirmedAt, confirmedAt: q.confirmedAt || '', paid: !!q.paidAt
+    confirmed: !!q.confirmedAt, confirmedAt: q.confirmedAt || '', paid: !!q.paidAt,
+    completed: !!q.completedAt
   };
   if (q.confirmedAt) {
     out.confirmName = q.confirmName;
@@ -276,6 +298,7 @@ function saveSettings_(body) {
   var s = body.settings || {};
   var patch = {};
   if ('companyName' in s) patch.companyName = String(s.companyName || '').trim().slice(0, 120);
+  if ('mailSender' in s) patch.mailSender = String(s.mailSender || '').trim().slice(0, 60);
   if ('qrLabel' in s) patch.qrLabel = String(s.qrLabel || '').trim().slice(0, 40) || SETTING_DEFAULTS.qrLabel;
   if ('currency' in s) patch.currency = String(s.currency || '').trim().slice(0, 3) || SETTING_DEFAULTS.currency;
   if ('logo' in s) {
@@ -381,6 +404,7 @@ function confirmQuote_(body) {
   sh.getRange(found.row, col_('confirmedAt')).setNumberFormat('yyyy-mm-dd hh:mm:ss');
   sh.getRange(found.row, col_('status')).setValue('Awaiting check');
   try { notifyPayment_(q, name, email, ref, receipt, now); } catch (ignore) {}
+  try { emailClientReceived_(q, name, email, ref, now); } catch (ignore) {}
   return { ok: true, confirmedAt: now.toISOString(), paid: false };
 }
 
@@ -392,25 +416,214 @@ function notifyPayment_(q, name, email, ref, receipt, when) {
   var amount = cur + (Number(q.total) || 0).toFixed(2);
   var tz = Session.getScriptTimeZone();
   var subject = 'Payment submitted - ' + (q.quoteNo || 'Quotation') + ' - ' + amount;
-  var body = [
-    'A client submitted a payment for checking.',
-    '',
-    'Quotation: ' + (q.quoteNo || '—'),
-    'Client: ' + (q.client || '—'),
-    'Amount: ' + amount,
-    'Confirmed by: ' + name + ' <' + email + '>',
-    'Payment reference: ' + ref,
-    'Submitted: ' + Utilities.formatDate(when, tz, 'yyyy-MM-dd HH:mm:ss'),
-    '',
-    'This email does not confirm the payment. Open your banking app, match the reference number and amount, then click "Mark as paid" in the dashboard.'
-  ].join('\n');
-  var opts = { to: to, subject: subject, body: body };
+  var extra = {};
   var m = /^data:image\/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=]+)$/.exec(receipt || '');
   if (m) {
     var ext = m[1] === 'jpeg' ? 'jpg' : m[1];
-    try { opts.attachments = [Utilities.newBlob(Utilities.base64Decode(m[2]), 'image/' + m[1], 'receipt.' + ext)]; } catch (ignore) {}
+    try { extra.attachments = [Utilities.newBlob(Utilities.base64Decode(m[2]), 'image/' + m[1], 'receipt.' + ext)]; } catch (ignore) {}
   }
-  MailApp.sendEmail(opts);
+  if (email) extra.replyTo = email;
+  return brandedMail_(to, subject, 'Payment Submitted', {
+    tag: 'Payment Submitted',
+    heading: 'New payment for checking',
+    greeting: 'A client submitted a payment and receipt for checking.',
+    intro: ['Open your banking app, match the reference number and amount, then click "Mark as paid" in the dashboard. This email does not confirm the payment.'],
+    details: [
+      ['Quotation', q.quoteNo || '—'],
+      ['Client', q.client || '—'],
+      ['Amount', amount],
+      ['Confirmed by', name + ' <' + email + '>'],
+      ['Reference no.', ref],
+      ['Submitted', fmtDate_(when, 'MMM d, yyyy h:mm a')]
+    ],
+    footer: 'Quotation ' + (q.quoteNo || '—')
+  }, extra);
+}
+
+/* ---------- Branded email template ---------- */
+function mailBrand_() {
+  var s = {};
+  try { s = readSettings_(); } catch (e) {}
+  var sender = String(s.mailSender || '').trim() || String(s.companyName || '').trim() || 'Quotation Maker';
+  return {
+    sender: sender,
+    company: String(s.companyName || '').trim() || sender,
+    logo: String(s.logo || '')
+  };
+}
+
+function escHtml_(s) {
+  return String(s == null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function fmtDate_(d, pattern) {
+  try { return Utilities.formatDate(d, Session.getScriptTimeZone(), pattern); } catch (e) { return String(d || ''); }
+}
+
+var MAIL_FONT = 'Arial,Helvetica,sans-serif';
+
+// Minimal black and white email layout. m = { tag, heading, greeting, intro:[], details:[[label,value]], note, signoff, footer }
+function mailHtml_(m, brand) {
+  var logo = brand.logoCid
+    ? '<img src="cid:' + brand.logoCid + '" alt="" height="36" style="display:block;height:36px;width:auto;border:0;outline:none;text-decoration:none;">'
+    : '';
+  var head = logo
+    ? '<table role="presentation" cellpadding="0" cellspacing="0"><tr><td style="padding-right:12px;">' + logo + '</td><td style="font:bold 13px/1.2 ' + MAIL_FONT + ';color:#111111;letter-spacing:1.6px;text-transform:uppercase;vertical-align:middle;">' + escHtml_(brand.sender) + '</td></tr></table>'
+    : '<div style="font:bold 13px/1.2 ' + MAIL_FONT + ';color:#111111;letter-spacing:1.6px;text-transform:uppercase;">' + escHtml_(brand.sender) + '</div>';
+  var rows = (m.details || []).map(function (d) {
+    return '<tr>'
+      + '<td style="padding:10px 0;border-bottom:1px solid #ececec;font:13px/1.4 ' + MAIL_FONT + ';color:#6b6b6b;">' + escHtml_(d[0]) + '</td>'
+      + '<td align="right" style="padding:10px 0;border-bottom:1px solid #ececec;font:bold 13px/1.4 ' + MAIL_FONT + ';color:#111111;">' + escHtml_(d[1]) + '</td>'
+      + '</tr>';
+  }).join('');
+  var intro = (m.intro || []).map(function (p) {
+    return '<p style="margin:0 0 14px;font:14px/1.65 ' + MAIL_FONT + ';color:#333333;">' + escHtml_(p) + '</p>';
+  }).join('');
+  var note = m.note
+    ? '<p style="margin:18px 0 0;font:13px/1.6 ' + MAIL_FONT + ';color:#6b6b6b;">' + escHtml_(m.note) + '</p>'
+    : '';
+  var signoff = m.signoff
+    ? '<p style="margin:22px 0 0;font:14px/1.65 ' + MAIL_FONT + ';color:#333333;">' + escHtml_(m.signoff) + '</p>'
+    : '';
+  return '<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>'
+    + '<body style="margin:0;padding:0;background-color:#f4f4f4;">'
+    + '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background-color:#f4f4f4;padding:28px 12px;"><tr><td align="center">'
+    + '<table role="presentation" width="560" cellpadding="0" cellspacing="0" style="width:100%;max-width:560px;background-color:#ffffff;border:1px solid #e6e6e6;">'
+    + '<tr><td style="padding:26px 32px 20px;border-bottom:1px solid #ececec;">' + head + '</td></tr>'
+    + '<tr><td style="padding:28px 32px 30px;">'
+    + '<div style="font:bold 11px/1.2 ' + MAIL_FONT + ';color:#6b6b6b;letter-spacing:1.5px;text-transform:uppercase;margin-bottom:10px;">' + escHtml_(m.tag) + '</div>'
+    + '<h1 style="margin:0 0 18px;font:bold 21px/1.3 ' + MAIL_FONT + ';color:#111111;">' + escHtml_(m.heading) + '</h1>'
+    + '<p style="margin:0 0 14px;font:14px/1.65 ' + MAIL_FONT + ';color:#333333;">' + escHtml_(m.greeting) + '</p>'
+    + intro
+    + (rows ? '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:22px 0 0;">' + rows + '</table>' : '')
+    + note + signoff
+    + '</td></tr>'
+    + '<tr><td style="padding:18px 32px;border-top:1px solid #ececec;font:12px/1.6 ' + MAIL_FONT + ';color:#8a8a8a;">'
+    + 'This message was sent by ' + escHtml_(brand.company) + '.' + (m.footer ? '<br>' + escHtml_(m.footer) : '')
+    + '</td></tr>'
+    + '</table></td></tr></table></body></html>';
+}
+
+function mailText_(m, brand) {
+  var lines = [m.greeting, ''];
+  (m.intro || []).forEach(function (p) { lines.push(p, ''); });
+  (m.details || []).forEach(function (d) { lines.push(d[0] + ': ' + d[1]); });
+  if (m.note) lines.push('', m.note);
+  if (m.signoff) lines.push('', m.signoff);
+  lines.push('', '—', 'This message was sent by ' + brand.company + '.');
+  if (m.footer) lines.push(m.footer);
+  return lines.join('\n');
+}
+
+// Sends an email with the branded HTML layout and the sender name "<sender> | <tag>".
+function brandedMail_(to, subject, tag, m, extra) {
+  var brand = mailBrand_();
+  var opts = {
+    to: to,
+    subject: subject,
+    body: mailText_(m, brand),
+    name: brand.sender + ' | ' + tag
+  };
+  var lm = /^data:image\/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=]+)$/.exec(brand.logo || '');
+  if (lm) {
+    try {
+      opts.inlineImages = { brandlogo: Utilities.newBlob(Utilities.base64Decode(lm[2]), 'image/' + lm[1], 'logo') };
+      brand.logoCid = 'brandlogo';
+    } catch (ignore) { brand.logoCid = ''; }
+  }
+  opts.htmlBody = mailHtml_(m, brand);
+  if (extra) Object.keys(extra).forEach(function (k) { opts[k] = extra[k]; });
+  return sendMail_(opts);
+}
+
+/* ---------- Client emails ---------- */
+function emailClient_(to, subject, tag, m) {
+  to = String(to || '').trim();
+  if (!to) return;
+  var admin = String(CONFIG.NOTIFY_EMAIL || '').trim() || Session.getEffectiveUser().getEmail();
+  return brandedMail_(to, subject, tag, m, admin ? { replyTo: admin } : null);
+}
+
+// Run this once from the Apps Script editor to approve Gmail permission.
+function testMail() {
+  var me = Session.getEffectiveUser().getEmail();
+  var to = String(CONFIG.NOTIFY_EMAIL || '').trim() || me;
+  var err = sendMail_({
+    to: to,
+    subject: 'Quotation Maker test email',
+    body: 'Gmail sending works.\n\nScript owner: ' + (me || '(unknown)') + '\nTime: ' + new Date().toISOString()
+  });
+  if (err) throw new Error('Mail failed: ' + err);
+  Logger.log('Test email sent to ' + to);
+  return to;
+}
+
+function amountText_(q) {
+  return (q.currency || '₱') + (Number(q.total) || 0).toFixed(2);
+}
+
+// Sent to the client when the receipt is submitted. It does not confirm the payment.
+function emailClientReceived_(q, name, email, ref, when) {
+  var qno = q.quoteNo || 'Quotation';
+  emailClient_(email, 'Payment received - ' + qno + ' - ' + amountText_(q), 'Payment Receipt', {
+    tag: 'Payment Receipt',
+    heading: 'We received your payment',
+    greeting: 'Hi ' + name + ',',
+    intro: [
+      'Thank you. We received your payment details and receipt for quotation ' + qno + '.',
+      'Our team will check the payment and email you again once it is confirmed.'
+    ],
+    details: [
+      ['Quotation', qno],
+      ['Amount', amountText_(q)],
+      ['Reference no.', ref],
+      ['Submitted', fmtDate_(when, 'MMM d, yyyy h:mm a')]
+    ],
+    signoff: 'Thank you for your business.',
+    footer: 'Quotation ' + qno
+  });
+}
+
+// Follow-up sent to the client when the admin marks the payment as paid.
+function emailClientPaid_(q) {
+  var qno = q.quoteNo || 'Quotation';
+  emailClient_(q.confirmEmail, 'Payment confirmed - ' + qno + ' - ' + amountText_(q), 'Payment Confirmation', {
+    tag: 'Payment Confirmation',
+    heading: 'Your payment is confirmed',
+    greeting: 'Hi ' + (q.confirmName || 'there') + ',',
+    intro: [
+      'Your payment for quotation ' + qno + ' has been confirmed. Thank you for your payment.',
+      'We will email you again once your order is complete.'
+    ],
+    details: [
+      ['Quotation', qno],
+      ['Amount', amountText_(q)],
+      ['Reference no.', q.paymentRef || '—'],
+      ['Date', fmtDate_(new Date(), 'MMM d, yyyy')]
+    ],
+    signoff: 'Thank you for your business.',
+    footer: 'Quotation ' + qno
+  });
+}
+
+// Follow-up sent to the client when the admin marks the order as complete.
+function emailClientComplete_(q, when) {
+  var qno = q.quoteNo || 'Quotation';
+  emailClient_(q.confirmEmail, 'Order complete - ' + qno, 'Order Complete', {
+    tag: 'Order Complete',
+    heading: 'Your order is complete',
+    greeting: 'Hi ' + (q.confirmName || 'there') + ',',
+    intro: ['Your order for quotation ' + qno + ' is now complete. Thank you for your business.'],
+    details: [
+      ['Quotation', qno],
+      ['Amount', amountText_(q)],
+      ['Reference no.', q.paymentRef || '—'],
+      ['Completed on', fmtDate_(when || new Date(), 'MMM d, yyyy')]
+    ],
+    signoff: 'We look forward to working with you again.',
+    footer: 'Quotation ' + qno
+  });
 }
 
 function markPaid_(body) {
@@ -424,12 +637,35 @@ function markPaid_(body) {
     var now = new Date();
     sh.getRange(found.row, col_('paidAt')).setNumberFormat('yyyy-mm-dd hh:mm:ss');
     sh.getRange(found.row, col_('paidAt')).setValue(now);
-    sh.getRange(found.row, col_('status')).setValue('Paid');
+    if (!found.quote.completedAt) sh.getRange(found.row, col_('status')).setValue('Paid');
+    try { emailClientPaid_(found.quote); } catch (ignore) {}
     return { ok: true, paid: true, paidAt: now.toISOString() };
   }
+  // Marking a payment unpaid also clears the completed mark.
   sh.getRange(found.row, col_('paidAt')).setValue('');
+  sh.getRange(found.row, col_('completedAt')).setValue('');
   sh.getRange(found.row, col_('status')).setValue('Awaiting check');
   return { ok: true, paid: false, paidAt: '' };
+}
+
+function markComplete_(body) {
+  if (!isAdmin_(body.key)) return { ok: false, error: 'unauthorized' };
+  var complete = !!body.complete;
+  var sh = getQuotesSheet_();
+  var found = findRow_(sh, body.id);
+  if (!found) return { ok: false, error: 'not_found' };
+  if (complete && !found.quote.paidAt) return { ok: false, error: 'not_paid' };
+  if (complete) {
+    var now = new Date();
+    sh.getRange(found.row, col_('completedAt')).setNumberFormat('yyyy-mm-dd hh:mm:ss');
+    sh.getRange(found.row, col_('completedAt')).setValue(now);
+    sh.getRange(found.row, col_('status')).setValue('Completed');
+    try { emailClientComplete_(found.quote, now); } catch (ignore) {}
+    return { ok: true, completed: true, completedAt: now.toISOString() };
+  }
+  sh.getRange(found.row, col_('completedAt')).setValue('');
+  sh.getRange(found.row, col_('status')).setValue(found.quote.paidAt ? 'Paid' : 'Awaiting check');
+  return { ok: true, completed: false, completedAt: '' };
 }
 
 function listQuotes_(body) {

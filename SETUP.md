@@ -57,8 +57,10 @@ A QR code cannot tell the site that money arrived. No bank or e-wallet tells you
 3. **Client uploads the receipt**: enters Name, Email, Payment reference number (from the receipt), and attaches a screenshot of the payment receipt.
 4. **Sheet row**: status becomes **Awaiting check**. Name, email, reference number, timestamp and a compressed copy of the receipt image are saved.
 5. **Gmail notice**: the script sends an email to your Gmail (the Google account that owns the script) with the client details and the receipt image attached. To send it to a different address, set `NOTIFY_EMAIL` in the script. This email only says the client submitted a payment. It does not prove the money arrived.
-6. **You check**: open your MariBank app and match the reference number and amount.
-7. **You mark it paid**: in the dashboard, open the quotation and click **Mark as paid**. Status becomes **Paid**, and `paidAt` is saved.
+6. **Client email**: the script also emails the client at the address they entered. It says that the receipt was received, shows the amount and reference number, and says the payment is still being checked.
+7. **You check**: open your MariBank app and match the reference number and amount.
+8. **You mark it paid**: in the dashboard, open the quotation and click **Mark as paid**. Status becomes **Paid**, and `paidAt` is saved. The script sends the client a follow-up email that says the payment is confirmed.
+9. **You mark it complete**: when the order is done, click **Mark as complete**. Status becomes **Completed**, `completedAt` is saved, and the script sends the client an email that says the order is complete.
 
 Automatic detection needs a payment API (a payment gateway such as PayMongo, Xendit or Maya). Without one, a person must confirm the payment in the bank app.
 
@@ -68,7 +70,7 @@ Dashboard totals use paid quotations only:
 - **Open links** (sent, not confirmed yet)
 - **Monthly paid totals** table, grouped by the month you marked the payment paid.
 
-You can undo a mistake with **Mark as unpaid**.
+You can undo a mistake with **Mark as unpaid** or **Mark as not complete**. **Mark as unpaid** also clears the complete mark. You can only mark an order complete after its payment is marked as paid.
 
 ## How the link works
 
@@ -92,13 +94,14 @@ You can undo a mistake with **Mark as unpaid**.
 | items | Items JSON (categories, names, prices) |
 | openedAt | First time the client opened the link |
 | expiresAt | openedAt + 30 minutes |
-| status | Not opened / Opened / Expired / Awaiting check / Paid |
+| status | Not opened / Opened / Expired / Awaiting check / Paid / Completed |
 | confirmName | Client name on confirmation |
 | confirmEmail | Client email on confirmation |
 | confirmedAt | Confirmation timestamp |
 | paymentRef | Payment reference number from the client's receipt |
 | receiptImage | Compressed payment receipt screenshot (data URL) |
 | paidAt | When you marked the payment as paid |
+| completedAt | When you marked the order as complete |
 
 If an older sheet already exists with fewer columns, the script moves the data to the new columns on the first request. Extra manual columns in the Quotations tab are removed by that move.
 
